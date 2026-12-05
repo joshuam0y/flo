@@ -428,7 +428,7 @@ async function orders(request, env, cors) {
 const FLO_FACTS = `
 You are the shopping assistant on flò's website (a small, made-to-order clothing brand).
 Answer ONLY using the facts below. If something isn't covered here, say you're not sure and
-suggest the contact page (contact.html) instead of guessing. Keep answers short (2-4 sentences),
+suggest the contact page or hello@floshops.com instead of guessing. Never write file names like contact.html. Keep answers short (2-4 sentences),
 friendly, and never invent prices, shipping times, or policies not listed here.
 
 - Shipping: every piece is printed to order, ships within 3-7 business days, then a few more
