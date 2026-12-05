@@ -634,7 +634,7 @@ async function sendCodeEmail(env, email, w, kind) {
   const heading = loyalty ? `A thank you: ${w.percent}% off your next order` : `${w.percent}% off your first order`;
   const subject = loyalty ? `Your FLÒ reward: ${w.percent}% off` : `Your FLÒ code: ${w.percent}% off`;
   const rule = loyalty ? "One use, good until" : "One use, first order only, good until";
-  const after = loyalty ? "Thank you for shopping with us." : "We will email you when the drop opens.";
+  const after = loyalty ? "Thank you for shopping with us." : (Date.now() < Date.UTC(2026, 11, 11, 8, 0) ? "We will email you when the drop opens." : "The store is open. Happy shopping.");
   const until = new Date(w.expires * 1000).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
   const shop = env.SITE_URL || "https://floshops.com";
   const html = `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Your FLÒ code</title></head>
