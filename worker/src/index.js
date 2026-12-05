@@ -327,7 +327,15 @@ async function subscribe(request, env, cors) {
     const known = env.STRIPE_SECRET_KEY
       ? await stripe(env, `/promotion_codes?code=${encodeURIComponent(saved.code)}&active=true&limit=1`, { method: "GET" }).catch(() => null)
       : null;
-    if (!known || known.data.length) return json({ ok: true, code: saved.code, percent: saved.percent, expires: saved.expires }, 200, cors);
+    if (!known || known.data.length) {
+      // repeat sign-up: email the same code again, at most once every 10 minutes per address
+      let emailed = false;
+      if (env.SUBSCRIBERS && (!saved.mailed || now - saved.mailed > 600)) {
+        emailed = await sendWelcomeEmail(env, key, { code: saved.code, percent: saved.percent, expires: saved.expires });
+        if (emailed) await env.SUBSCRIBERS.put(key, JSON.stringify({ ...saved, mailed: now }));
+      }
+      return json({ ok: true, code: saved.code, percent: saved.percent, expires: saved.expires, emailed }, 200, cors);
+    }
   }
   if (!env.STRIPE_SECRET_KEY) {
     // no Stripe yet: still build the email list (no welcome code until Stripe is connected)
@@ -345,7 +353,7 @@ async function subscribe(request, env, cors) {
     expires_at: String(expires), "metadata[email]": key
   }) });
   if (env.SUBSCRIBERS) {
-    await env.SUBSCRIBERS.put(key, JSON.stringify({ joined: saved?.joined || new Date().toISOString(), code, percent, expires }));
+    await env.SUBSCRIBERS.put(key, JSON.stringify({ joined: saved?.joined || new Date().toISOString(), code, percent, expires, mailed: now }));
   }
   await addToEmailList(env, key, { code, percent, expires });
   const emailed = await sendWelcomeEmail(env, key, { code, percent, expires });
