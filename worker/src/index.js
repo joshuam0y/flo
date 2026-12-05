@@ -215,6 +215,8 @@ async function authRequest(request, env, cors) {
     return json({ error: "Please enter a valid email address." }, 400, cors);
   }
   if (!env.SUBSCRIBERS || !env.BREVO_API_KEY) return json({ error: "Sign-in isn't set up yet." }, 503, cors);
+  // at most 10 sign-in emails per connection per hour (the per-address limit below stops one inbox being spammed)
+  if (await ipLimited(env, request, "authip", 10, 3600)) return json({ ok: true }, 200, cors);
   const key = email.trim().toLowerCase();
 
   // One email per minute per address, so the form can't be used to spam an inbox. Still reports
@@ -367,6 +369,7 @@ async function subscribe(request, env, cors) {
 async function contact(request, env, cors) {
   const { email, subject, message, company } = await request.json().catch(() => ({}));
   if (company) return json({ ok: true }, 200, cors);
+  if (await ipLimited(env, request, "contactip", 5, 3600)) return json({ error: "Too many messages from this connection. Please try again in an hour." }, 429, cors);
   if (typeof email !== "string" || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 200) {
     return json({ error: "Please enter a valid email address." }, 400, cors);
   }
@@ -480,6 +483,7 @@ async function catalogSummary(env) {
 }
 
 async function chat(request, env, cors) {
+  if (memLimited(request, 15, 300000)) return json({ error: "You are sending messages quickly. Please try again in a few minutes." }, 429, cors);
   const { message, history } = await request.json().catch(() => ({}));
   if (typeof message !== "string" || !message.trim() || message.length > 500) {
     return json({ error: "Please enter a message." }, 400, cors);
@@ -727,6 +731,28 @@ function timingSafeEqual(a, b) {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+// Per-connection limits. KV based (shared across the edge) for low-volume endpoints that send email; chat uses a
+// cheap in-memory counter so it never spends KV writes.
+async function ipLimited(env, request, name, max, ttl) {
+  if (!env.SUBSCRIBERS) return false;
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const k = `${name}:${ip}`;
+  const n = Number(await env.SUBSCRIBERS.get(k)) || 0;
+  if (n >= max) return true;
+  await env.SUBSCRIBERS.put(k, String(n + 1), { expirationTtl: ttl });
+  return false;
+}
+const memHits = new Map();
+function memLimited(request, max, windowMs) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const now = Date.now();
+  const hits = (memHits.get(ip) || []).filter(t => now - t < windowMs);
+  if (hits.length >= max) { memHits.set(ip, hits); return true; }
+  hits.push(now); memHits.set(ip, hits);
+  if (memHits.size > 5000) memHits.clear();
+  return false;
 }
 
 function corsHeaders(request, env) {
