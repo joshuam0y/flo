@@ -92,7 +92,9 @@
       msg.textContent = "Joining…";
       try {
         const data = await joinList(form.querySelector("input").value);
-        msg.innerHTML = joinedHtml(data, "You're on the list. We'll email you when the drop opens.");
+        msg.innerHTML = joinedHtml(data, prelaunch
+          ? "You're on the list. We'll email you when the drop opens."
+          : "You're on the list. Watch your inbox for new drops.");
         form.reset();
       } catch (err) { msg.textContent = err.message; }
     });
@@ -373,8 +375,8 @@
     toastTimer = setTimeout(() => el.classList.remove("is-on"), 3200);
   }
 
-  // Instagram isn't live yet (CFG.instagram is empty) - once it is, this adds it next to TikTok
-  // in the footer automatically, same icon treatment, no HTML edits needed.
+  // Adds the Instagram link from config.js (CFG.instagram) next to TikTok in the footer
+  // automatically, same icon treatment, no HTML edits needed. Does nothing if it's empty.
   function addInstagramLink() {
     if (!CFG.instagram) return;
     const list = $(".footer__cols .social-link")?.closest("ul");
@@ -797,7 +799,9 @@
           body: JSON.stringify({ email })
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+        if (!res.ok) throw new Error(data.error === "email_failed"
+          ? "We couldn't send the email, try again or contact hello@floshops.com"
+          : (data.error || "Something went wrong. Please try again."));
         msg.textContent = `Check ${email} for a sign-in link.`;
         form.reset();
       } catch (err) { msg.textContent = err.message; }

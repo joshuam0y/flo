@@ -252,7 +252,16 @@ async function authRequest(request, env, cors) {
     await env.SUBSCRIBERS.put(rateKey, "1", { expirationTtl: 60 });
     const token = randomToken();
     await env.SUBSCRIBERS.put(`authtoken:${token}`, JSON.stringify({ email: key }), { expirationTtl: 900 });
-    await sendSignInEmail(env, key, token);
+    const sent = await sendSignInEmail(env, key, token).catch(err => {
+      console.error("Brevo sign-in email", err);
+      return false;
+    });
+    if (!sent) {
+      // Let them try again right away instead of being silently rate-limited for a minute
+      await env.SUBSCRIBERS.delete(rateKey);
+      await env.SUBSCRIBERS.delete(`authtoken:${token}`);
+      return json({ ok: false, error: "email_failed" }, 502, cors);
+    }
   }
   return json({ ok: true }, 200, cors);
 }
@@ -322,7 +331,11 @@ async function sendSignInEmail(env, email, token) {
       htmlContent: html
     })
   });
-  if (!res.ok) console.error("Brevo sign-in email", res.status, await res.text());
+  if (!res.ok) {
+    console.error("Brevo sign-in email", res.status, await res.text());
+    return false;
+  }
+  return true;
 }
 
 /* ---------- Email sign-up ---------- */
@@ -657,13 +670,16 @@ async function addToEmailList(env, email, w) {
 // made (signing up again shows the saved code and sends nothing). Never blocks or fails a sign-up.
 async function sendWelcomeEmail(env, email, w) { return sendCodeEmail(env, email, w, "welcome"); }
 
+// When the store opens: Dec 11, 2026, 8:00 AM Eastern (13:00 UTC).
+const STORE_OPENS_AT = Date.UTC(2026, 11, 11, 13, 0);
+
 async function sendCodeEmail(env, email, w, kind) {
   if (!env.BREVO_API_KEY) return false;
   const loyalty = kind === "loyalty";
   const heading = loyalty ? `A thank you: ${w.percent}% off your next order` : `${w.percent}% off your first order`;
   const subject = loyalty ? `Your FLÒ reward: ${w.percent}% off` : `Your FLÒ code: ${w.percent}% off`;
   const rule = loyalty ? "One use, good until" : "One use, first order only, good until";
-  const after = loyalty ? "Thank you for shopping with us." : (Date.now() < Date.UTC(2026, 11, 11, 8, 0) ? "We will email you when the drop opens." : "The store is open. Happy shopping.");
+  const after = loyalty ? "Thank you for shopping with us." : (Date.now() < STORE_OPENS_AT ? "We will email you when the drop opens." : "The store is open. Happy shopping.");
   const until = new Date(w.expires * 1000).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
   const shop = env.SITE_URL || "https://floshops.com";
   const html = `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Your FLÒ code</title></head>
