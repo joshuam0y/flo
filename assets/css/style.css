@@ -796,6 +796,20 @@ input { font: inherit; }
 .corner-popup__form button { padding: 0 20px; background: var(--ink); color: var(--paper); font-size: 11px; font-weight: 500; letter-spacing: .14em; text-transform: uppercase; }
 .corner-popup__form button:hover { background: var(--oxblood); }
 .corner-popup__msg { margin: 0; min-height: 1.1em; font-size: 13px; color: var(--ink-2); }
+@media (max-width: 700px) {
+  .corner-popup {
+    left: 0; right: 0; bottom: 0; width: 100%;
+    padding: 14px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    gap: 6px; box-shadow: 0 -10px 30px rgba(18, 17, 16, .16);
+  }
+  .corner-popup__close { top: 8px; right: 8px; }
+  .corner-popup__title { font-size: 22px; line-height: 1.05; }
+  .corner-popup__lead { font-size: 13px; }
+  .corner-popup__form { margin-top: 2px; }
+  .corner-popup__form input { height: 44px; font-size: 16px; }
+  .corner-popup__msg { min-height: 0; }
+  .corner-popup__msg:empty { display: none; }
+}
 @media (prefers-reduced-motion: reduce) { .corner-popup { transition: none; } }
 
 /* ---------- AI chat widget ---------- */

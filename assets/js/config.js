@@ -34,10 +34,10 @@ window.FLO_CONFIG = {
   loyalty: { threshold: 100, percent: 10 },
 
   // The sign-up pop-up. "always": the full-screen takeover, every page load, every visitor - even
-  // someone already on the list (what's live now). "corner": a small card that hovers bottom-right,
-  // not blocking the page. "occasional": the full takeover instead, once, then not for 14 days.
+  // someone already on the list. "corner": a small card that hovers bottom-right, not blocking the
+  // page (what's live now). "occasional": the full takeover instead, once, then not for 14 days.
   // "home": full pop-up every home load, only useful while testing.
-  popup: "always",
+  popup: "corner",
 
   // Reloading any page except checkout goes back to the home page. Set to false to keep people where they were.
   reloadHome: true,
