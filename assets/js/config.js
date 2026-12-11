@@ -3,7 +3,7 @@ window.FLO_CONFIG = {
   // "prelaunch": shoppers can browse, but instead of Add to bag they get a "notify me" sign-up,
   //              and the bag and checkout are switched off.
   // "live":      Add to bag and checkout are on (connect the checkout worker first, see README).
-  mode: "prelaunch", // opens Dec 11, 2026: change back to "live" that morning
+  mode: "live", // opened Dec 11, 2026
 
   // The checkout worker's base URL. Powers sign-ups, loyalty and the contact form right away,
   // even in prelaunch - only the "live" mode above (and checkoutUrl below) gates actual buying.
@@ -21,9 +21,8 @@ window.FLO_CONFIG = {
 
   // Launch discount shown in the top banner while the store is live. Create the same
   // code in Stripe (Product catalogue, Coupons, then a promotion code) so it works at payment.
-  // Set code to "" to hide it.
-  // code is empty until DROP001 exists in Stripe (Product catalogue → Coupons → promotion codes); put "DROP001" back then
-  launch: { code: "", offer: "10% off Drop 001" },
+  // Set code to "" to hide it. DROP001 is the live Stripe promotion code (10% off, active through Dec 24, 2026).
+  launch: { code: "DROP001", offer: "10% off Drop 001" },
 
   // Joining the email list gives a personal one-time code for this much off a first order (the worker makes it in
   // Stripe; keep it the same as WELCOME_PERCENT in worker/wrangler.toml). The offer only shows once sign-ups work.
@@ -50,7 +49,7 @@ window.FLO_CONFIG = {
   // /auth/verify - no third-party auth vendor, so nothing but FLÒ ever shows in the browser or email.
   // Separate from "mode" above on purpose: flip this on to test the real thing (go to account.html,
   // sign in with your own email, confirm the link works) without also turning on Add to bag.
-  signIn: { enabled: false },
+  signIn: { enabled: true },
 
   // Homepage and about-page photos (hero, editorial, about). Drop a file in assets/img and add it here,
   // e.g. hero: "assets/img/hero.jpg". Until then each slot shows an illustration.
