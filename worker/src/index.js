@@ -368,7 +368,9 @@ async function subscribe(request, env, cors) {
       ? await stripe(env, `/promotion_codes?code=${encodeURIComponent(saved.code)}&active=true&limit=1`, { method: "GET" }).catch(() => null)
       : null;
     if (!known || known.data.length) {
-      // repeat sign-up: email the same code again, at most once every 10 minutes per address
+      // repeat sign-up: email the same code again, at most once every 10 minutes per address.
+      // Percent changes are not done here: this endpoint is unauthenticated, so it must not
+      // retire a code. A signed-in account visit does that (refreshWelcomePercent).
       let emailed = false;
       if (env.SUBSCRIBERS && (!saved.mailed || now - saved.mailed > 600)) {
         emailed = await sendWelcomeEmail(env, key, { code: saved.code, percent: saved.percent, expires: saved.expires });
@@ -489,7 +491,7 @@ friendly, and never invent prices, shipping times, or policies not listed here.
   replacement. We don't give refunds for change of mind, and the remedy for a damaged or wrong item
   is a replacement, not a refund.
 - Cancelling: email within 12 hours of ordering to cancel and refund before production starts.
-- Welcome code: join the email list for 10% off a first order, good for 60 days.
+- Welcome code: join the email list for 15% off a first order, good for 60 days.
 - Launch code: DROP001 is 10% off everything during the Drop 001 launch window.
 - Loyalty: 1 point per dollar spent on clothing (shipping doesn't count). At 100 points, a 10%
   off code is created automatically - check it on the account page.
@@ -643,6 +645,9 @@ async function rewards(request, env, cors) {
   const reward = saved?.reward && saved.reward.expires > now ? saved.reward : null;
   // The original welcome code, so a signed-in shopper sees it on any device, not just the one
   // they joined from (that copy only lives in that browser's localStorage).
+  // A signed-in visit also moves an older code onto the current WELCOME_PERCENT. Stripe will not
+  // change a coupon's percent, so the old code is deactivated and a new one is issued.
+  if (signedIn && saved?.code) saved = await refreshWelcomePercent(env, email.trim().toLowerCase(), saved);
   const welcome = saved?.code && saved.expires > now ? { code: saved.code, percent: saved.percent, expires: saved.expires } : null;
   return json({ points, threshold, toNextReward: threshold - (points % threshold), reward: signedIn ? reward : null, welcome: signedIn ? welcome : null, signedIn }, 200, cors);
 }
@@ -712,6 +717,58 @@ async function sendCodeEmail(env, email, w, kind) {
     console.error("Brevo welcome email", err);
     return false;
   }
+}
+
+// Stripe coupons can't change percent_off, so a saved welcome code from an older percent
+// (flo-welcome-10) is replaced with a new single-use code on the current coupon. Same expiry,
+// same first-order restriction. Already-redeemed codes are left alone. Only a signed-in account
+// visit does this: the public sign-up endpoint must not be able to retire someone else's code.
+async function refreshWelcomePercent(env, email, saved) {
+  const percent = Number(env.WELCOME_PERCENT || 20);
+  const now = Math.floor(Date.now() / 1000);
+  if (!saved?.code || !(saved.expires > now) || !env.STRIPE_SECRET_KEY) return saved;
+  if (saved.replaced) {
+    try {
+      await deactivatePromotionCode(env, saved.replaced);
+      delete saved.replaced;
+      if (env.SUBSCRIBERS) await env.SUBSCRIBERS.put(email, JSON.stringify(saved));
+    } catch (err) {
+      console.error("Retire replaced welcome code", err);
+    }
+  }
+  if (Number(saved.percent) === percent) return saved;
+  let existing = null;
+  try {
+    const known = await stripe(env, `/promotion_codes?code=${encodeURIComponent(saved.code)}&limit=1`, { method: "GET" });
+    existing = known.data && known.data[0];
+  } catch (err) {
+    console.error("Lookup welcome code", err);
+    return saved;
+  }
+  if (existing && existing.times_redeemed > 0) return saved;
+  const code = `WELCOME-${randomCode(6)}`;
+  await stripe(env, "/promotion_codes", { method: "POST", body: new URLSearchParams({
+    coupon: await welcomeCoupon(env, percent), code, max_redemptions: "1", "restrictions[first_time_transaction]": "true",
+    expires_at: String(saved.expires), "metadata[email]": email, "metadata[replaces]": saved.code
+  }) });
+  const next = { ...saved, code, percent, replaced: saved.code };
+  if (env.SUBSCRIBERS) await env.SUBSCRIBERS.put(email, JSON.stringify(next));
+  await addToEmailList(env, email, { code, percent, expires: saved.expires });
+  try {
+    await deactivatePromotionCode(env, saved.code);
+    delete next.replaced;
+    if (env.SUBSCRIBERS) await env.SUBSCRIBERS.put(email, JSON.stringify(next));
+  } catch (err) {
+    console.error("Deactivate old welcome code", err);
+  }
+  return next;
+}
+
+async function deactivatePromotionCode(env, code) {
+  const known = await stripe(env, `/promotion_codes?code=${encodeURIComponent(code)}&active=true&limit=1`, { method: "GET" });
+  const old = known.data && known.data[0];
+  if (!old) return;
+  await stripe(env, `/promotion_codes/${old.id}`, { method: "POST", body: new URLSearchParams({ active: "false" }) });
 }
 
 // The coupon behind every welcome code, made the first time it's needed

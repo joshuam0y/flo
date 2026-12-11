@@ -152,6 +152,11 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+      // The worker may have replaced a 10% welcome code with a 15% one. Keep this device's copy in step
+      // so checkout doesn't still offer the old code.
+      if (data.welcome) {
+        try { localStorage.setItem(WELCOME_KEY, JSON.stringify({ v: 2, code: data.welcome.code, percent: data.welcome.percent, expires: data.welcome.expires })); } catch { /* private mode */ }
+      }
       if (rewardsOut) {
         rewardsOut.outerHTML = data.welcome
           ? `<p>Your ${data.welcome.percent}% off first-order code:</p>
