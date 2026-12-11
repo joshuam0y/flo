@@ -594,6 +594,8 @@ input { font: inherit; }
 .discount .field { margin: 0; }
 .discount .btn { height: 54px; padding: 0 22px; }
 .co-code-msg { min-height: 16px; color: var(--ink-2); margin: 6px 0 0; }
+.co-code-msg.is-bad { color: #b3261e; }
+#code-remove { margin-top: 8px; }
 .co-totals { display: grid; gap: 10px; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; }
 .co-total { font-size: 18px; padding-top: 10px; align-items: baseline; }
 .co-total b { font-weight: 500; font-size: 22px; }
