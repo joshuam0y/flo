@@ -28,8 +28,13 @@
   }
 
   function totals() {
+    // A live code's numbers come from the worker, which priced the bag from the catalog.
+    if (live && discount && discount.total != null) {
+      return { subtotal: discount.subtotal, off: discount.off, ship: discount.ship, total: discount.total };
+    }
     const sub = items.reduce((n, i) => n + cents(priceFor(product(i.id), i.size)) * i.qty, 0);
     const off = discount ? Math.round(sub * discount.rate) : 0;
+    // Free shipping uses the pre-discount goods total, same as the worker charges Stripe.
     const ship = cents(shipOptions(sub / 100).find(o => o.id === shipChoice).price);
     return { subtotal: sub / 100, off: off / 100, ship: ship / 100, total: (sub - off + ship) / 100 };
   }
@@ -142,13 +147,18 @@
         const res = await fetch(window.FLO_CONFIG.checkoutUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: items.map(i => ({ sku: i.sku, qty: i.qty })), shipping: shipChoice, email: form.email.value })
+          body: JSON.stringify({
+          items: items.map(i => ({ sku: i.sku, qty: i.qty })),
+          shipping: shipChoice,
+          email: form.email.value,
+          code: discount && discount.code
+        })
         });
-        const data = await res.json();
-        if (!res.ok || !data.url) throw new Error(data.error);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.url) throw new Error(data.error || "We couldn't open the payment page. Please try again.");
         location.href = data.url;
-      } catch {
-        err.textContent = "We couldn't open the payment page. Please try again.";
+      } catch (e) {
+        err.textContent = e.message && e.message !== "Failed to fetch" ? e.message : "We couldn't open the payment page. Please try again.";
         err.hidden = false;
         btn.disabled = false;
         render();
@@ -192,11 +202,13 @@
     if (!items.length) { location.href = "shop.html"; return; }
 
     $("#co-demo").hidden = live;
-    // remind them of their welcome code from joining the list (entered on Stripe's payment page)
+    // remind them of their welcome code; they apply it in the box above (one code per order)
+    let welcomeHint = "";
     try {
       const w = JSON.parse(localStorage.getItem("flo-welcome"));
-      if (live && w && w.v === 2 && w.expires * 1000 > Date.now()) $("#code-msg").textContent = `Your ${w.percent}% off first-order code is ${w.code}: enter it on the payment page.`;
+      if (live && w && w.v === 2 && w.expires * 1000 > Date.now()) welcomeHint = `Your ${w.percent}% off first-order code is ${w.code}.`;
     } catch { /* nothing saved */ }
+    if (welcomeHint) $("#code-msg").textContent = welcomeHint;
     $("#pay-sec").hidden = live;
 
     const form = $("#co-form");
@@ -204,19 +216,63 @@
     form.addEventListener("submit", submit);
     $("#ship-options").addEventListener("change", e => { shipChoice = e.target.value; render(); });
 
-    $("#discount-form").addEventListener("submit", e => {
-      e.preventDefault();
-      const code = $("#code").value.trim().toUpperCase();
-      const msg = $("#code-msg");
-      if (live) { msg.textContent = "You can enter discount codes on the payment page."; return; }
-      if (DEMO_CODES[code]) {
-        discount = { code, rate: DEMO_CODES[code] };
-        msg.textContent = `${code} applied: ${DEMO_CODES[code] * 100}% off`;
-      } else {
-        discount = null;
-        msg.textContent = code ? "That code isn't valid." : "";
-      }
+    const msg = $("#code-msg");
+    const remove = $("#code-remove");
+    function clearCode() {
+      discount = null;
+      remove.hidden = true;
+      $("#code").value = "";
+      msg.classList.remove("is-bad");
+      msg.textContent = welcomeHint;
       render();
+    }
+    remove.addEventListener("click", clearCode);
+    $("#discount-form").addEventListener("submit", async e => {
+      e.preventDefault();
+      const code = $("#code").value.trim();
+      if (!code) { msg.classList.add("is-bad"); msg.textContent = "Enter a code."; return; }
+      if (!live) {
+        const key = code.toUpperCase();
+        msg.classList.remove("is-bad");
+        if (DEMO_CODES[key]) {
+          discount = { code: key, rate: DEMO_CODES[key] };
+          msg.textContent = `${key} applied: ${DEMO_CODES[key] * 100}% off.`;
+          remove.hidden = false;
+        } else {
+          msg.classList.add("is-bad");
+          msg.textContent = "That code isn't valid.";
+        }
+        render();
+        return;
+      }
+      const button = e.target.querySelector("button");
+      button.disabled = true;
+      msg.classList.remove("is-bad");
+      msg.textContent = "Checking…";
+      try {
+        const res = await fetch(window.FLO_CONFIG.checkoutUrl.replace(/\/checkout$/, "/discount"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, items: items.map(i => ({ sku: i.sku, qty: i.qty })) })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          msg.classList.add("is-bad");
+          msg.textContent = data.error && data.error !== "Server error" ? data.error : "That code isn't valid.";
+          return;
+        }
+        discount = data;
+        const label = data.percent != null ? `${data.percent}% off` : `${money(data.off)} off`;
+        msg.classList.remove("is-bad");
+        msg.textContent = `${data.code} applied: ${label}.`;
+        remove.hidden = false;
+        render();
+      } catch {
+        msg.classList.add("is-bad");
+        msg.textContent = "We couldn't check that code. Please try again.";
+      } finally {
+        button.disabled = false;
+      }
     });
 
     $("#co-toggle").addEventListener("click", () => {

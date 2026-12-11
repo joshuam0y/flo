@@ -1,6 +1,7 @@
 /* flò checkout worker (Cloudflare Workers)
  *
  *   POST /checkout   bag items -> Stripe Checkout Session -> { url }
+ *   POST /discount  check one promotion code against Stripe and quote the order (prices still come from the catalog)
  *   POST /webhook    Stripe "checkout.session.completed" -> Printify order
  *   POST /subscribe  email sign-up (saved in the SUBSCRIBERS KV namespace and added to the Brevo email list
  *                    for promotions) -> a personal one-time code for WELCOME_PERCENT off a first order,
@@ -30,6 +31,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     try {
       if (request.method === "POST" && url.pathname === "/checkout") return await checkout(request, env, cors);
+      if (request.method === "POST" && url.pathname === "/discount") return await discount(request, env, cors);
       if (request.method === "POST" && url.pathname === "/webhook") return await webhook(request, env);
       if (request.method === "POST" && url.pathname === "/subscribe") return await subscribe(request, env, cors);
       if (request.method === "POST" && url.pathname === "/rewards") return await rewards(request, env, cors);
@@ -50,47 +52,45 @@ export default {
 /* ---------- Checkout ---------- */
 
 async function checkout(request, env, cors) {
-  const { items, email } = await request.json();
-  if (!Array.isArray(items) || !items.length || items.length > 30) {
-    return json({ error: "Your bag is empty." }, 400, cors);
-  }
-
-  const catalog = await (await fetch(env.CATALOG_URL, { cf: { cacheTtl: 60 } })).json();
-  const lines = [];
-  for (const { sku, qty } of items) {
-    const line = resolveSku(catalog, sku);
-    const q = Number(qty);
-    if (!line || !Number.isInteger(q) || q < 1 || q > 20) {
-      return json({ error: "An item in your bag is no longer available." }, 400, cors);
-    }
-    lines.push({ ...line, qty: q });
-  }
+  const body = await request.json().catch(() => ({}));
+  const bag = await bagLines(env, body.items);
+  if (bag.error) return json({ error: bag.error }, bag.status, cors);
+  const { catalog, lines } = bag;
 
   // in whole cents, so prices like $44.99 add up exactly (the free-shipping check depends on it)
-  const subtotalCents = lines.reduce((s, l) => s + Math.round(unitPrice(l) * 100) * l.qty, 0);
-  // Standard shipping only, matching shipping_method 1 in the Printify order below
-  const { flatRate, freeOver } = catalog.shipping;
-  const shipping = subtotalCents >= Math.round(freeOver * 100) ? 0 : flatRate;
+  const subtotalCents = merchandiseCents(lines);
+  // Free shipping is on the pre-discount goods total. Stripe's percent-off coupon discounts the
+  // line items only; the shipping amount below is what Checkout actually charges.
+  const shipCents = shippingCents(catalog, subtotalCents);
   const currency = catalog.currency || "usd";
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  let promo = null;
+  if (code) {
+    promo = await findPromotionCode(env, code);
+    const problem = promoProblem(promo, subtotalCents);
+    if (problem || discountCents(lines, couponOf(promo)) == null) return json({ error: problem || "That code isn't valid." }, 400, cors);
+  }
 
   const form = new URLSearchParams();
   form.set("mode", "payment");
   form.set("success_url", `${env.SITE_URL}/success.html?session_id={CHECKOUT_SESSION_ID}`);
   form.set("cancel_url", `${env.SITE_URL}/checkout.html`);
-  form.set("allow_promotion_codes", "true"); // create codes under Stripe → Product catalogue → Coupons
+  // Stripe rejects discounts and allow_promotion_codes on the same session. One code either way.
+  if (promo) form.set("discounts[0][promotion_code]", promo.id);
+  else form.set("allow_promotion_codes", "true");
   // a Stripe customer and an invoice for every order, so customers can sign in to Stripe's customer portal
   // (the "My orders" link) and see past orders and receipts
   form.set("customer_creation", "always");
   form.set("invoice_creation[enabled]", "true");
-  if (typeof email === "string" && /^[^@\s]+@[^@\s]+$/.test(email)) form.set("customer_email", email);
+  if (typeof body.email === "string" && /^[^@\s]+@[^@\s]+$/.test(body.email)) form.set("customer_email", body.email);
   form.set("phone_number_collection[enabled]", "true");
   form.set("billing_address_collection", "auto");
   (env.SHIP_COUNTRIES || "US").split(",").forEach((c, i) =>
     form.set(`shipping_address_collection[allowed_countries][${i}]`, c.trim()));
 
   form.set("shipping_options[0][shipping_rate_data][type]", "fixed_amount");
-  form.set("shipping_options[0][shipping_rate_data][display_name]", shipping ? "Standard shipping" : "Free shipping");
-  form.set("shipping_options[0][shipping_rate_data][fixed_amount][amount]", String(Math.round(shipping * 100)));
+  form.set("shipping_options[0][shipping_rate_data][display_name]", shipCents ? "Standard shipping" : "Free shipping");
+  form.set("shipping_options[0][shipping_rate_data][fixed_amount][amount]", String(shipCents));
   form.set("shipping_options[0][shipping_rate_data][fixed_amount][currency]", currency);
 
   lines.forEach((l, i) => {
@@ -119,6 +119,107 @@ function resolveSku(catalog, sku) {
   const size = (color && color.sizes || product.sizes).find(s => slug(s) === sizeSlug);
   if (!color || !size) return null;
   return { sku, product, color, size };
+}
+
+// Prices always come from the published catalog. The browser never supplies a total.
+async function bagLines(env, items) {
+  if (!Array.isArray(items) || !items.length || items.length > 30) return { error: "Your bag is empty.", status: 400 };
+  const catalog = await (await fetch(env.CATALOG_URL, { cf: { cacheTtl: 60 } })).json();
+  const lines = [];
+  for (const { sku, qty } of items) {
+    const line = resolveSku(catalog, sku);
+    const q = Number(qty);
+    if (!line || !Number.isInteger(q) || q < 1 || q > 20) return { error: "An item in your bag is no longer available.", status: 400 };
+    lines.push({ ...line, qty: q });
+  }
+  return { catalog, lines };
+}
+
+const merchandiseCents = lines => lines.reduce((s, l) => s + Math.round(unitPrice(l) * 100) * l.qty, 0);
+
+// Pre-discount goods total, matching the bag and the amount Checkout is charged for shipping.
+function shippingCents(catalog, subtotalCents) {
+  const { flatRate, freeOver } = catalog.shipping;
+  return subtotalCents >= Math.round(freeOver * 100) ? 0 : Math.round(flatRate * 100);
+}
+
+// Percent-off is rounded per line item, the way Stripe invoices a Checkout Session.
+function discountCents(lines, coupon) {
+  if (!coupon) return null;
+  if (coupon.percent_off != null && coupon.percent_off !== "") {
+    const pct = Number(coupon.percent_off);
+    if (!(pct > 0)) return null;
+    return lines.reduce((s, l) => s + Math.round(Math.round(unitPrice(l) * 100) * l.qty * pct / 100), 0);
+  }
+  if (coupon.amount_off != null) return Math.min(Number(coupon.amount_off), merchandiseCents(lines));
+  return null;
+}
+
+function couponOf(promo) {
+  if (promo.coupon && typeof promo.coupon === "object") return promo.coupon;
+  if (promo.promotion && promo.promotion.coupon && typeof promo.promotion.coupon === "object") return promo.promotion.coupon;
+  return null;
+}
+
+async function findPromotionCode(env, raw) {
+  const code = String(raw || "").trim();
+  if (!code || code.length > 40 || !env.STRIPE_SECRET_KEY) return null;
+  const list = await stripe(env, `/promotion_codes?code=${encodeURIComponent(code)}&limit=1&expand[]=data.coupon`, { method: "GET" });
+  const promo = list.data && list.data[0];
+  if (!promo) return null;
+  if (!couponOf(promo)) {
+    const id = typeof promo.coupon === "string" ? promo.coupon : promo.promotion && promo.promotion.coupon;
+    if (typeof id === "string") promo.coupon = await stripe(env, `/coupons/${id}`, { method: "GET" });
+  }
+  return promo;
+}
+
+function promoProblem(promo, subtotalCents) {
+  if (!promo) return "That code isn't valid.";
+  const now = Math.floor(Date.now() / 1000);
+  if (promo.max_redemptions != null && promo.times_redeemed >= promo.max_redemptions) return "That code has already been used.";
+  if (promo.expires_at && promo.expires_at <= now) return "That code has expired.";
+  if (!promo.active) return "That code isn't valid.";
+  const coupon = couponOf(promo);
+  if (!coupon || coupon.valid === false) return "That code isn't valid.";
+  if (coupon.amount_off != null && coupon.currency && coupon.currency !== "usd") return "That code isn't valid.";
+  const min = promo.restrictions && promo.restrictions.minimum_amount;
+  const minCur = promo.restrictions && promo.restrictions.minimum_amount_currency;
+  if (min && (!minCur || minCur === "usd") && subtotalCents < min) {
+    return `That code needs an order of at least $${(min / 100).toFixed(2)}.`;
+  }
+  return null;
+}
+
+function quote(lines, catalog, promo) {
+  const subtotalCents = merchandiseCents(lines);
+  const off = discountCents(lines, couponOf(promo));
+  const ship = shippingCents(catalog, subtotalCents);
+  const coupon = couponOf(promo);
+  return {
+    code: promo.code,
+    percent: coupon.percent_off != null && coupon.percent_off !== "" ? Number(coupon.percent_off) : null,
+    off: off / 100,
+    subtotal: subtotalCents / 100,
+    ship: ship / 100,
+    total: (subtotalCents - off + ship) / 100
+  };
+}
+
+// One code, checked in Stripe. The page shows this quote; checkout looks the code up again and never uses these numbers.
+async function discount(request, env, cors) {
+  if (await ipLimited(env, request, "discountrl", 40, 3600)) {
+    return json({ error: "Too many code checks. Please try again in an hour." }, 429, cors);
+  }
+  const body = await request.json().catch(() => ({}));
+  const bag = await bagLines(env, body.items);
+  if (bag.error) return json({ error: bag.error }, bag.status, cors);
+  const subtotalCents = merchandiseCents(bag.lines);
+  const promo = await findPromotionCode(env, body.code);
+  const problem = promoProblem(promo, subtotalCents);
+  if (problem) return json({ error: problem }, 400, cors);
+  if (discountCents(bag.lines, couponOf(promo)) == null) return json({ error: "That code isn't valid." }, 400, cors);
+  return json({ ok: true, ...quote(bag.lines, bag.catalog, promo) }, 200, cors);
 }
 
 /* ---------- Webhook -> Printify ---------- */
