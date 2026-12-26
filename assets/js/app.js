@@ -65,6 +65,9 @@
 
   const shortDate = sec => new Date(sec * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" });
   function joinedHtml(data, fallback) {
+    if (data.existing) {
+      return `You're already on the list. ${data.emailed ? "We've emailed your code to you again." : "Your code is in the email we sent when you joined."} Signed in, it's also on your <a class="link-u" href="account.html">account page</a>.`;
+    }
     if (!data.code) return esc(fallback);
     if (offer() && Number(data.percent) !== Number(offer())) {
       return `You're in. Sign in on the <a class="link-u" href="account.html">account page</a> for your current ${offer()}% off first-order code.`;
@@ -293,6 +296,22 @@
   const readBag = () => {
     try { return JSON.parse(localStorage.getItem(BAG_KEY)) || []; } catch { return []; }
   };
+  // Same rules as the checkout worker: a line whose product, colour or size has since been taken off
+  // the site would make the whole checkout fail, so it's dropped from the bag; quantities stay 1 to 20.
+  const MAX_QTY = 20;
+  const sellable = i => {
+    const p = findProduct(i.id);
+    const c = p && !p.flag && p.colors.find(x => x.name === i.color);
+    return !!c && (c.sizes || p.sizes).includes(i.size) && i.sku === skuOf(i.id, i.color, i.size);
+  };
+  const cleanBag = () => {
+    const saved = readBag();
+    const items = saved.filter(sellable).map(i => ({ ...i, qty: Math.min(MAX_QTY, Math.max(1, Math.floor(i.qty) || 1)) }));
+    if (JSON.stringify(items) !== JSON.stringify(saved)) {
+      try { localStorage.setItem(BAG_KEY, JSON.stringify(items)); } catch { /* private mode */ }
+    }
+    return items;
+  };
   const writeBag = items => {
     try { localStorage.setItem(BAG_KEY, JSON.stringify(items)); } catch { /* private mode */ }
     renderBag();
@@ -302,7 +321,7 @@
     const items = readBag();
     const sku = skuOf(id, color, size);
     const hit = items.find(i => i.sku === sku);
-    if (hit) hit.qty += qty; else items.push({ sku, id, color, size, qty });
+    if (hit) hit.qty = Math.min(MAX_QTY, hit.qty + qty); else items.push({ sku, id, color, size, qty });
     writeBag(items);
   }
 
@@ -318,7 +337,7 @@
 
   function renderBag() {
     if (!catalog) return;
-    const items = readBag().filter(i => findProduct(i.id));
+    const items = cleanBag();
     const count = items.reduce((n, i) => n + i.qty, 0);
     $$(".bag-count").forEach(el => (el.textContent = count));
     const list = $("#bag-items");
@@ -328,7 +347,7 @@
     } else {
       list.innerHTML = items.map(i => {
         const p = findProduct(i.id);
-        const c = p.colors.find(x => x.name === i.color) || p.colors[0];
+        const c = p.colors.find(x => x.name === i.color);
         return `<div class="line">
           <a class="line__img" href="product.html?id=${p.id}">${art(p, c, "front")}</a>
           <div>
@@ -337,7 +356,7 @@
             <div class="qty">
               <button data-qty="-1" data-sku="${i.sku}" aria-label="Decrease quantity">−</button>
               <span>${i.qty}</span>
-              <button data-qty="1" data-sku="${i.sku}" aria-label="Increase quantity">+</button>
+              <button data-qty="1" data-sku="${i.sku}" aria-label="Increase quantity"${i.qty >= MAX_QTY ? " disabled" : ""}>+</button>
             </div>
             <div><button class="line__remove" data-remove="${i.sku}">Remove</button></div>
           </div>
@@ -361,13 +380,13 @@
     const items = readBag();
     const hit = items.find(i => i.sku === sku);
     if (!hit) return;
-    hit.qty += delta;
+    hit.qty = Math.min(MAX_QTY, hit.qty + delta);
     writeBag(items.filter(i => i.qty > 0));
   }
 
   function checkout() {
     if (prelaunch) return;
-    if (readBag().length) location.href = "checkout.html";
+    if (catalog ? cleanBag().length : readBag().length) location.href = "checkout.html";
   }
 
   /* ---------- UI chrome ---------- */
@@ -1193,16 +1212,16 @@
     const [lo, hi] = order.method.id === "express" ? [4, 7] : [6, 12];
     $("#confirm").innerHTML = `
       <p class="label label--mute">Order ${order.number}${order.demo ? " · demo" : ""}</p>
-      <h1 class="display confirm__title">Thank you, <em>${order.ship.name.split(" ")[0]}.</em></h1>
-      <p style="color:var(--ink-2);max-width:520px">Your order is confirmed and your pieces are going into production. We've sent a receipt to <b>${order.email}</b>, and tracking will follow as soon as it ships.</p>
+      <h1 class="display confirm__title">Thank you, <em>${esc(order.ship.name.split(" ")[0])}.</em></h1>
+      <p style="color:var(--ink-2);max-width:520px">Your order is confirmed and your pieces are going into production. We've sent a receipt to <b>${esc(order.email)}</b>, and tracking will follow as soon as it ships.</p>
       ${order.demo ? `<p class="label" style="color:#8a5a12;margin-top:14px">Demo order: no payment was taken.</p>` : ""}
       <div class="track"><span class="on"></span><span></span><span></span><span></span></div>
       <div class="track-labels label label--mute"><span>Confirmed</span><span>In production</span><span>Shipped</span><span>Arrives ${day(lo)} to ${day(hi)}</span></div>
       <div class="confirm__grid">
-        <div><p class="label">Shipping to</p><p>${order.ship.name}<br>${order.ship.lines.join("<br>")}</p></div>
+        <div><p class="label">Shipping to</p><p>${esc(order.ship.name)}<br>${order.ship.lines.map(esc).join("<br>")}</p></div>
         <div><p class="label">Delivery</p><p>${order.method.name} · ${order.method.note}<br>Paid with card ${order.card}</p></div>
       </div>
-      ${order.items.map(i => `<div class="bag__row" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${i.name} <span class="label label--mute">${i.color} · ${i.size} × ${i.qty}</span></span><span>${m(i.price * i.qty)}</span></div>`).join("")}
+      ${order.items.map(i => `<div class="bag__row" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${esc(i.name)} <span class="label label--mute">${esc(i.color)} · ${esc(i.size)} × ${i.qty}</span></span><span>${m(i.price * i.qty)}</span></div>`).join("")}
       <div class="co-totals" style="border:0">
         <div class="bag__row"><span>Subtotal</span><span>${m(order.totals.subtotal)}</span></div>
         ${order.totals.off ? `<div class="bag__row"><span>Discount (${order.discount})</span><span>−${m(order.totals.off)}</span></div>` : ""}

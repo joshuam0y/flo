@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     missing = []
     for f in ROOT.glob("*.html"):
-        text = f.read_text()
+        text = f.read_text(encoding="utf-8")
         for m in re.finditer(r'(?:href|src)="([^"]+)"', text):
             link = m.group(1)
             if link.startswith(("http://", "https://", "mailto:", "tel:", "#", "javascript:")):
@@ -25,7 +25,7 @@ def main():
             if path and not (ROOT / path).exists():
                 missing.append((f.name, link))
 
-    products = json.loads((ROOT / "assets/data/products.json").read_text())["products"]
+    products = json.loads((ROOT / "assets/data/products.json").read_text(encoding="utf-8"))["products"]
     for p in products:
         for c in p.get("colors", []):
             for photo in c.get("photos", []):

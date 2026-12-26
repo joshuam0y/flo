@@ -18,7 +18,7 @@ def strip_tags(s):
 
 
 def main():
-    text = PATH.read_text()
+    text = PATH.read_text(encoding="utf-8")
     details = re.findall(r"<details><summary>(.*?)</summary><div>(.*?)</div></details>", text, re.S)
     if not details:
         raise SystemExit("No FAQ <details> entries found - is the markup still shaped the same way?")
@@ -39,7 +39,7 @@ def main():
     updated = re.sub(
         r'<script type="application/ld\+json">.*?</script>', new_script, text, count=1, flags=re.S
     )
-    PATH.write_text(updated)
+    PATH.write_text(updated, encoding="utf-8")
     print(f"Regenerated FAQPage schema with {len(details)} questions.")
 
 

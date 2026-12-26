@@ -333,15 +333,21 @@ async function webhook(request, env) {
     return new Response("Printify error", { status: 500 }); // Stripe will retry
   }
 
+  // Bookkeeping only. If it fails, don't return an error: Stripe would retry, Printify would answer
+  // "already exists", and the shopper's points below would never be added.
   const stamp = new URLSearchParams({ "metadata[printify_order]": created.id });
-  if (payment) {
-    await stripe(env, `/payment_intents/${payment.id}`, { method: "POST", body: stamp });
-  } else {
-    // Checkout Session metadata updates need Stripe API 2024-09-30 or later (added then).
-    // Every other Stripe call stays on this worker's pinned version.
-    await stripe(env, `/checkout/sessions/${session.id}`, {
-      method: "POST", body: stamp, headers: { "Stripe-Version": "2024-09-30" }
-    });
+  try {
+    if (payment) {
+      await stripe(env, `/payment_intents/${payment.id}`, { method: "POST", body: stamp });
+    } else {
+      // Checkout Session metadata updates need Stripe API 2024-09-30 or later (added then).
+      // Every other Stripe call stays on this worker's pinned version.
+      await stripe(env, `/checkout/sessions/${session.id}`, {
+        method: "POST", body: stamp, headers: { "Stripe-Version": "2024-09-30" }
+      });
+    }
+  } catch (err) {
+    console.error("Stamping Printify order id on Stripe failed", created.id, err);
   }
 
   // 1 point per dollar actually paid for goods (amount_total is post-discount, and excludes shipping,
@@ -506,13 +512,14 @@ async function subscribe(request, env, cors) {
         emailed = await sendWelcomeEmail(env, key, { code: saved.code, percent: saved.percent, expires: saved.expires });
         if (emailed) await env.SUBSCRIBERS.put(key, JSON.stringify({ ...saved, mailed: now }));
       }
-      return json({ ok: true, code: saved.code, percent: saved.percent, expires: saved.expires, emailed }, 200, cors);
+      // The code itself only goes to the inbox (or a signed-in account page): anyone can type any email here.
+      return json({ ok: true, existing: true, emailed }, 200, cors);
     }
   }
   if (!env.STRIPE_SECRET_KEY) {
     // no Stripe yet: still build the email list (no welcome code until Stripe is connected)
     if (!env.SUBSCRIBERS && !env.BREVO_API_KEY) return json({ error: "Sign-ups aren't open yet." }, 503, cors);
-    if (env.SUBSCRIBERS) await env.SUBSCRIBERS.put(key, JSON.stringify({ joined: saved?.joined || new Date().toISOString() }));
+    if (env.SUBSCRIBERS) await env.SUBSCRIBERS.put(key, JSON.stringify({ ...saved, joined: saved?.joined || new Date().toISOString() }));
     await addToEmailList(env, key, null);
     return json({ ok: true }, 200, cors);
   }
@@ -530,7 +537,7 @@ async function subscribe(request, env, cors) {
     return json({ error: "We couldn't make your welcome code. Please try again." }, 502, cors);
   }
   if (env.SUBSCRIBERS) {
-    await env.SUBSCRIBERS.put(key, JSON.stringify({ joined: saved?.joined || new Date().toISOString(), code, percent, expires, mailed: now }));
+    await env.SUBSCRIBERS.put(key, JSON.stringify({ ...saved, joined: saved?.joined || new Date().toISOString(), code, percent, expires, mailed: now }));
   }
   await addToEmailList(env, key, { code, percent, expires });
   const emailed = await sendWelcomeEmail(env, key, { code, percent, expires });
@@ -586,7 +593,14 @@ async function orders(request, env, cors) {
   const email = await sessionEmail(env, sessionToken);
   if (!email) return json({ error: "Your session expired. Please sign in again." }, 401, cors);
 
-  const customers = await stripe(env, `/customers?email=${encodeURIComponent(email)}&limit=5`, { method: "GET" });
+  // ?email= is case-sensitive (Jane@Gmail.com would be missed); search isn't, but can lag a minute
+  // behind a brand-new customer, so use both and drop duplicates.
+  const [listed, found] = await Promise.all([
+    stripe(env, `/customers?email=${encodeURIComponent(email)}&limit=5`, { method: "GET" }),
+    stripe(env, `/customers/search?query=${encodeURIComponent(`email:'${email.replace(/'/g, "\\'")}'`)}&limit=10`, { method: "GET" })
+      .catch(() => ({ data: [] }))
+  ]);
+  const customers = { data: [...new Map([...listed.data, ...found.data].map(c => [c.id, c])).values()] };
   if (!customers.data.length) return json({ orders: [] }, 200, cors);
 
   // A shopper can end up with more than one Stripe customer record (one per checkout, pre-portal-login),

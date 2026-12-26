@@ -198,7 +198,11 @@
     const res = await fetch("assets/data/products.json?v=" + Date.now());
     catalog = await res.json();
     catalog.products = catalog.products.filter(p => !p.hidden);
-    items = readBag().filter(i => product(i.id) && !product(i.id).flag); // concept pieces can't be bought
+    // same rules as the bag and the worker: drop pieces, colours or sizes no longer on sale; 1 to 20 of each
+    items = readBag().filter(i => {
+      const p = product(i.id), c = p && !p.flag && p.colors.find(x => x.name === i.color);  // concept pieces can't be bought
+      return !!c && (c.sizes || p.sizes).includes(i.size);
+    }).map(i => ({ ...i, qty: Math.min(20, Math.max(1, Math.floor(i.qty) || 1)) }));
     if (!items.length) { location.href = "shop.html"; return; }
 
     $("#co-demo").hidden = live;
