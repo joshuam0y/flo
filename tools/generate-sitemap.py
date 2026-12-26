@@ -18,6 +18,7 @@ STATIC_PAGES = [
     ("/policies.html", "0.3", "yearly"),
     ("/contact.html", "0.3", "yearly"),
     ("/size-guide.html", "0.3", "monthly"),
+    ("/postcards.html", "0.5", "monthly"),
 ]
 
 today = date.today().isoformat()
@@ -35,7 +36,7 @@ def url(loc, priority, changefreq):
 
 
 def main():
-    products = json.loads((ROOT / "assets/data/products.json").read_text())["products"]
+    products = json.loads((ROOT / "assets/data/products.json").read_text(encoding="utf-8"))["products"]
     entries = [url(loc, pr, cf) for loc, pr, cf in STATIC_PAGES]
     for p in products:
         if p.get("hidden"):
@@ -48,7 +49,7 @@ def main():
         + "".join(entries)
         + "</urlset>\n"
     )
-    (ROOT / "sitemap.xml").write_text(xml)
+    (ROOT / "sitemap.xml").write_text(xml, encoding="utf-8")
     print(f"sitemap.xml written with {len(entries)} URLs")
 
 
