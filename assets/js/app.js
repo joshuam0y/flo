@@ -66,6 +66,9 @@
   const shortDate = sec => new Date(sec * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" });
   function joinedHtml(data, fallback) {
     if (!data.code) return esc(fallback);
+    if (offer() && Number(data.percent) !== Number(offer())) {
+      return `You're in. Sign in on the <a class="link-u" href="account.html">account page</a> for your current ${offer()}% off first-order code.`;
+    }
     return `You're in. Your ${data.percent}% off code for your first order: <b class="code">${esc(data.code)}</b> (until ${shortDate(data.expires)}). It's saved on this device${data.emailed ? " and we've emailed it to you" : ""}.`;
   }
 
@@ -161,7 +164,7 @@
         rewardsOut.outerHTML = data.welcome
           ? `<p>Your ${data.welcome.percent}% off first-order code:</p>
              <p class="account__code"><b>${esc(data.welcome.code)}</b> <button class="label link-u" data-copy="${esc(data.welcome.code)}">Copy</button></p>
-             <p class="account__fine">Enter it on the payment page. One use, first order only, until ${shortDate(data.welcome.expires)}.</p>`
+             <p class="account__fine">Enter it in the discount box at checkout. One use, first order only, until ${shortDate(data.welcome.expires)}.</p>`
           : `<p>No welcome code on this account &mdash; those are for first-time sign-ups only.</p>`;
       }
       if (loyaltyOut) loyaltyOut.innerHTML = loyaltyHtml(data);
@@ -214,9 +217,9 @@
     const el = $("#announce");
     if (!el || !catalog) return;
     const free = `Free shipping over ${money(catalog.shipping.freeOver)}`;
-    const code = CFG.launch && CFG.launch.code;
+    const pct = offer();
     if (prelaunch) el.innerHTML = `Drop 001 opens Dec 11<span class="hide-sm"> &nbsp;·&nbsp; ${free}</span>`;
-    else if (code) el.innerHTML = `${esc(CFG.launch.offer)} with code ${esc(code)}<span class="hide-sm"> &nbsp;·&nbsp; ${free}</span>`;
+    else if (pct) el.innerHTML = `${pct}% off your first order<span class="hide-sm"> when you join the list &nbsp;·&nbsp; ${free}</span>`;
     else el.innerHTML = `${free}<span class="hide-sm"> &nbsp;·&nbsp; Every piece made to order</span>`;
   }
 
@@ -703,11 +706,7 @@
         </div>
         <div class="account__card">
           <p class="label">Promo codes</p>
-          <p>Codes go in on the payment page, one per order.</p>
-          ${CFG.launch?.code && !prelaunch
-            ? `<p class="account__code"><b>${esc(CFG.launch.code)}</b> <button class="label link-u" data-copy="${esc(CFG.launch.code)}">Copy</button></p>
-               <p class="account__fine">${esc(CFG.launch.offer)}.</p>`
-            : ""}
+          <p>${pct ? `Join the list for ${pct}% off your first order. ` : ""}Enter a code in the discount box at checkout, one per order.</p>
         </div>
         <div class="account__card" id="account-loyalty">
           <p class="label">My offers</p>

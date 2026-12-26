@@ -18,7 +18,7 @@ Customer ──► flò site (GitHub Pages) ──► Checkout worker (Cloudflar
 | Product photos | add paths to a product's `"photos"` list: `[front, back, lifestyle]` |
 | Homepage photos | drop files in `assets/img` and list them under `photos` in `assets/js/config.js` (slots: hero, editorial, about) |
 | Colours, fonts, spacing | `assets/css/style.css` (tokens at the top) |
-| Store mode (pre-launch or live), checkout URL, sign-ups, launch code, photos | `assets/js/config.js` |
+| Store mode (pre-launch or live), checkout URL, sign-ups, welcome offer, photos | `assets/js/config.js` |
 | Shipping, refund, privacy and terms | `policies.html` |
 | Print artwork (sources and Printify-ready files) | `artwork/` (see `artwork/README.md`) |
 
@@ -34,13 +34,12 @@ The store starts in pre-launch mode (`mode: "prelaunch"` in `assets/js/config.js
 
 On drop day, once the steps below are done and a test order has worked:
 
-1. In Stripe, create the launch code: Product catalogue, Coupons, a 10% coupon, then a promotion code `DROP001` with an end date two weeks out. Make friend codes the same way (10% each, one per person) to see who sends sales.
-2. Set `mode: "live"` in `assets/js/config.js` and push. The top banner switches to "10% off Drop 001 with code DROP001", and Add to bag and checkout turn on.
+1. Set `mode: "live"` in `assets/js/config.js` and push. The top banner switches to the 15% off first-order welcome offer plus free shipping over $75, and Add to bag and checkout turn on.
 
 ## Promos, the welcome code and My orders
 
-- **Welcome code:** joining the email list (homepage, product pages or the account page) asks the checkout worker for a personal code, like `WELCOME-7K2QXF`, for `WELCOME_PERCENT` (15%) off a first order. The worker creates the coupon in Stripe the first time, then one promotion code per email: single use, first-time customers only, expiring after `WELCOME_DAYS` (60). The code shows on screen and is saved on that device (account page, checkout). With the SUBSCRIBERS KV namespace bound, signing up again with the same email shows the same code. Change the percent in both `worker/wrangler.toml` and `welcome` in `assets/js/config.js`.
-- **Promo codes:** create them in Stripe (Product catalogue, Coupons, then promotion codes); customers type them on Stripe's payment page. Stripe takes one code per order, so a welcome code and a launch code can't be combined.
+- **Welcome code:** joining the email list (homepage, product pages, the pop-up or the account page) asks the checkout worker for a personal code, like `WELCOME-7K2QXF`, for `WELCOME_PERCENT` (15%) off a first order. The worker uses the Stripe coupon `flo-welcome-15`, then one promotion code per email: single use, first-time customers only, expiring after `WELCOME_DAYS` (60). The code shows on screen, is emailed, and is saved on that device (account page, checkout). Shoppers enter it in the discount box at checkout. With the SUBSCRIBERS KV namespace bound, signing up again with the same email shows the same code. Change the percent in both `worker/wrangler.toml` and `welcome` in `assets/js/config.js`. An older 10% welcome code is replaced with a 15% code the next time that shopper signs in.
+- **Promo codes:** create them in Stripe (Product catalogue, Coupons, then promotion codes); customers type them in the discount box at checkout. Stripe takes one code per order. If no code is applied on the checkout page, Stripe's payment page still accepts a promotion code.
 - **My orders:** every order creates a Stripe customer and an invoice, so customers can see past orders and receipts in Stripe's customer portal. In Stripe: Settings, Billing, Customer portal, turn on the login link, and paste it into `ordersUrl` in `assets/js/config.js`. The account page's "View my orders" button then opens it; customers sign in with their email and a one-time code. Stripe may charge a small fee per invoice; check Stripe's Invoicing pricing.
 - **Promotional emails (Brevo, free):** sign-ups from the pop-up and every other sign-up form go to a Brevo list, with their welcome code saved on the contact (WELCOME_CODE, WELCOME_PERCENT, WELCOME_EXPIRES). In Brevo: create a list (note its number), create those three contact attributes (Contacts, Settings, Contact attributes; text), make an API key (SMTP & API, API keys), then `npx wrangler secret put BREVO_API_KEY` and set `BREVO_LIST_ID` in `worker/wrangler.toml`. Send promotions as Brevo campaigns, and set up a welcome automation (when a contact is added to the list) that includes `{{ contact.WELCOME_CODE }}`. US law (CAN-SPAM) needs a postal address in marketing emails; a P.O. box works.
 - **Sign-up pop-up:** shows once, 6 seconds into a visit, not on checkout or the account page, not for anyone who already joined, and not again for 14 days after it's closed. Before sign-ups are connected it points to Instagram instead.
