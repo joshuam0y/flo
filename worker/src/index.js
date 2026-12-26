@@ -67,7 +67,7 @@ async function checkout(request, env, cors) {
   let promo = null;
   if (code) {
     promo = await findPromotionCode(env, code);
-    const problem = promoProblem(promo, subtotalCents);
+    const problem = promoProblem(promo, subtotalCents, env);
     if (problem || discountCents(lines, couponOf(promo)) == null) return json({ error: problem || "That code isn't valid." }, 400, cors);
   }
 
@@ -102,7 +102,18 @@ async function checkout(request, env, cors) {
     form.set(`${p}[price_data][product_data][metadata][sku]`, l.sku);
   });
 
-  const res = await stripe(env, "/checkout/sessions", { method: "POST", body: form });
+  let res;
+  try {
+    res = await stripe(env, "/checkout/sessions", { method: "POST", body: form });
+  } catch (err) {
+    const message = String(err && err.message || "");
+    if (code && /promotion code|coupon|discount|first[_ ]time|prior transactions|redeem/i.test(message)) {
+      return json({ error: /first[_ ]time|prior transactions/i.test(message)
+        ? "That welcome code is for a first order only."
+        : "That code can't be used on this order." }, 400, cors);
+    }
+    throw err;
+  }
   if (!res.url) return json({ error: "Could not start checkout." }, 502, cors);
   return json({ url: res.url }, 200, cors);
 }
@@ -174,7 +185,19 @@ async function findPromotionCode(env, raw) {
   return promo;
 }
 
-function promoProblem(promo, subtotalCents) {
+function welcomePercent(env) {
+  return Number(env.WELCOME_PERCENT || 15);
+}
+
+function couponIdOf(promo) {
+  const coupon = couponOf(promo);
+  if (coupon && coupon.id) return coupon.id;
+  if (typeof promo.coupon === "string") return promo.coupon;
+  if (promo.promotion && typeof promo.promotion.coupon === "string") return promo.promotion.coupon;
+  return null;
+}
+
+function promoProblem(promo, subtotalCents, env) {
   if (!promo) return "That code isn't valid.";
   const now = Math.floor(Date.now() / 1000);
   if (promo.max_redemptions != null && promo.times_redeemed >= promo.max_redemptions) return "That code has already been used.";
@@ -182,6 +205,12 @@ function promoProblem(promo, subtotalCents) {
   if (!promo.active) return "That code isn't valid.";
   const coupon = couponOf(promo);
   if (!coupon || coupon.valid === false) return "That code isn't valid.";
+  if (coupon.redeem_by && coupon.redeem_by <= now) return "That code has expired.";
+  const couponId = couponIdOf(promo);
+  const welcome = (typeof couponId === "string" && couponId.startsWith("flo-welcome-")) || /^WELCOME-/i.test(promo.code || "");
+  if (welcome && coupon.percent_off != null && Number(coupon.percent_off) !== welcomePercent(env)) {
+    return `This welcome code is out of date. Sign in on the account page for your current ${welcomePercent(env)}% off code.`;
+  }
   if (coupon.amount_off != null && coupon.currency && coupon.currency !== "usd") return "That code isn't valid.";
   const min = promo.restrictions && promo.restrictions.minimum_amount;
   const minCur = promo.restrictions && promo.restrictions.minimum_amount_currency;
@@ -216,7 +245,7 @@ async function discount(request, env, cors) {
   if (bag.error) return json({ error: bag.error }, bag.status, cors);
   const subtotalCents = merchandiseCents(bag.lines);
   const promo = await findPromotionCode(env, body.code);
-  const problem = promoProblem(promo, subtotalCents);
+  const problem = promoProblem(promo, subtotalCents, env);
   if (problem) return json({ error: problem }, 400, cors);
   if (discountCents(bag.lines, couponOf(promo)) == null) return json({ error: "That code isn't valid." }, 400, cors);
   return json({ ok: true, ...quote(bag.lines, bag.catalog, promo) }, 200, cors);
@@ -487,14 +516,19 @@ async function subscribe(request, env, cors) {
     await addToEmailList(env, key, null);
     return json({ ok: true }, 200, cors);
   }
-  const percent = Number(env.WELCOME_PERCENT || 20);
+  const percent = welcomePercent(env);
   const expires = now + Number(env.WELCOME_DAYS || 60) * 86400;
   const code = `WELCOME-${randomCode(6)}`;
   // single use, and Stripe only accepts it from a customer with no earlier purchase
-  await stripe(env, "/promotion_codes", { method: "POST", body: new URLSearchParams({
-    coupon: await welcomeCoupon(env, percent), code, max_redemptions: "1", "restrictions[first_time_transaction]": "true",
-    expires_at: String(expires), "metadata[email]": key
-  }) });
+  try {
+    await stripe(env, "/promotion_codes", { method: "POST", body: new URLSearchParams({
+      coupon: await welcomeCoupon(env, percent), code, max_redemptions: "1", "restrictions[first_time_transaction]": "true",
+      expires_at: String(expires), "metadata[email]": key
+    }) });
+  } catch (err) {
+    console.error("Welcome code", err);
+    return json({ error: "We couldn't make your welcome code. Please try again." }, 502, cors);
+  }
   if (env.SUBSCRIBERS) {
     await env.SUBSCRIBERS.put(key, JSON.stringify({ joined: saved?.joined || new Date().toISOString(), code, percent, expires, mailed: now }));
   }
@@ -592,8 +626,7 @@ friendly, and never invent prices, shipping times, or policies not listed here.
   replacement. We don't give refunds for change of mind, and the remedy for a damaged or wrong item
   is a replacement, not a refund.
 - Cancelling: email within 12 hours of ordering to cancel and refund before production starts.
-- Welcome code: join the email list for 15% off a first order, good for 60 days.
-- Launch code: DROP001 is 10% off everything during the Drop 001 launch window.
+- Welcome code: join the email list for 15% off a first order, good for 60 days. Enter the personal WELCOME code in the discount box at checkout.
 - Loyalty: 1 point per dollar spent on clothing (shipping doesn't count). At 100 points, a 10%
   off code is created automatically - check it on the account page.
 - Codes can't be combined - one per order, whichever the customer prefers.
@@ -795,10 +828,10 @@ async function sendCodeEmail(env, email, w, kind) {
 <tr><td style="padding:32px 32px 8px 32px;text-align:center;font-size:28px;font-style:italic;font-family:Georgia,'Times New Roman',serif;">FLÒ</td></tr>
 <tr><td style="padding:8px 32px 0 32px;text-align:center;"><p style="margin:0;font-size:22px;line-height:1.3;font-family:Georgia,'Times New Roman',serif;">${heading}</p></td></tr>
 <tr><td style="padding:20px 32px 0 32px;text-align:center;"><div style="display:inline-block;border:1px dashed #6b4f3a;padding:14px 22px;font-size:20px;letter-spacing:.08em;font-weight:600;">${w.code}</div></td></tr>
-<tr><td style="padding:16px 32px 0 32px;text-align:center;"><p style="margin:0;font-size:14px;line-height:1.7;color:#45423d;">Enter it on the payment page at <a href="${shop}" style="color:#6b4f3a;">floshops.com</a>. ${rule} ${until}. ${after}</p></td></tr>
+<tr><td style="padding:16px 32px 0 32px;text-align:center;"><p style="margin:0;font-size:14px;line-height:1.7;color:#45423d;">Enter it in the discount box at checkout on <a href="${shop}" style="color:#6b4f3a;">floshops.com</a>. ${rule} ${until}. ${after}</p></td></tr>
 <tr><td style="padding:24px 32px 28px 32px;text-align:center;"><p style="margin:0;font-size:11px;line-height:1.7;color:#86817a;">You joined the FLÒ list. Reply to this email and we will take you off it.</p></td></tr>
 </table></td></tr></table></body></html>`;
-  const text = `FLÒ\n\n${heading}: ${w.code}\n\nEnter it on the payment page at ${shop}. ${rule} ${until}. ${after}\n\nYou joined the FLÒ list. Reply to this email and we will take you off it.`;
+  const text = `FLÒ\n\n${heading}: ${w.code}\n\nEnter it in the discount box at checkout on ${shop}. ${rule} ${until}. ${after}\n\nYou joined the FLÒ list. Reply to this email and we will take you off it.`;
   try {
     const res = await fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
@@ -825,7 +858,7 @@ async function sendCodeEmail(env, email, w, kind) {
 // same first-order restriction. Already-redeemed codes are left alone. Only a signed-in account
 // visit does this: the public sign-up endpoint must not be able to retire someone else's code.
 async function refreshWelcomePercent(env, email, saved) {
-  const percent = Number(env.WELCOME_PERCENT || 20);
+  const percent = welcomePercent(env);
   const now = Math.floor(Date.now() / 1000);
   if (!saved?.code || !(saved.expires > now) || !env.STRIPE_SECRET_KEY) return saved;
   if (saved.replaced) {

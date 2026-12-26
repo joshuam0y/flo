@@ -19,11 +19,6 @@ window.FLO_CONFIG = {
   tiktok: "https://www.tiktok.com/@flo_shops",
   instagram: "https://www.instagram.com/flo_shops/",
 
-  // Launch discount shown in the top banner while the store is live. Create the same
-  // code in Stripe (Product catalogue, Coupons, then a promotion code) so it works at payment.
-  // Set code to "" to hide it. DROP001 is the live Stripe promotion code (10% off, active through Dec 24, 2026).
-  launch: { code: "DROP001", offer: "10% off Drop 001" },
-
   // Joining the email list gives a personal one-time code for this much off a first order (the worker makes it in
   // Stripe; keep it the same as WELCOME_PERCENT in worker/wrangler.toml). The offer only shows once sign-ups work.
   welcome: { percent: 15 },

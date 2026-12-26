@@ -206,7 +206,12 @@
     let welcomeHint = "";
     try {
       const w = JSON.parse(localStorage.getItem("flo-welcome"));
-      if (live && w && w.v === 2 && w.expires * 1000 > Date.now()) welcomeHint = `Your ${w.percent}% off first-order code is ${w.code}.`;
+      const want = window.FLO_CONFIG && window.FLO_CONFIG.welcome && window.FLO_CONFIG.welcome.percent;
+      if (live && w && w.v === 2 && w.expires * 1000 > Date.now()) {
+        welcomeHint = want && Number(w.percent) !== Number(want)
+          ? `Your welcome code needs a refresh. Sign in on the account page for your ${want}% off first-order code.`
+          : `Your ${w.percent}% off first-order code is ${w.code}.`;
+      }
     } catch { /* nothing saved */ }
     if (welcomeHint) $("#code-msg").textContent = welcomeHint;
     $("#pay-sec").hidden = live;
