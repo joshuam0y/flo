@@ -106,50 +106,11 @@
     });
   }
 
-  // Points aren't kept on this device (they come from past orders, maybe on another device), so
-  // checking them is a quick email lookup, the same no-password pattern as the welcome code.
-  function loyaltyHtml(data) {
-    const pct = data.reward?.percent ?? CFG.loyalty?.percent ?? 15;
-    let html = `<span>${data.points} point${data.points === 1 ? "" : "s"} so far &middot; ${data.toNextReward} to your next ${pct}% off.</span>`;
-    if (data.reward) {
-      html += `<p class="account__code"><b>${esc(data.reward.code)}</b> <button class="label link-u" data-copy="${esc(data.reward.code)}">Copy</button></p>
-        <p class="account__fine">${data.reward.percent}% off, one use, until ${shortDate(data.reward.expires)}.</p>`;
-    }
-    if (!data.reward && !data.signedIn) html += `<p class="account__fine">Reward codes are emailed to you when you earn them, and show here once you sign in.</p>`;
-    return html;
-  }
-
-  function bindLoyalty(card) {
-    const form = card && card.querySelector(".loyalty__form");
-    if (!form) return;
-    form.addEventListener("submit", async e => {
-      e.preventDefault();
-      await fetchLoyalty(card, form.querySelector("input").value);
-    });
-  }
-
-  async function fetchLoyalty(card, email) {
-    const out = card.querySelector(".loyalty__result");
-    out.textContent = "Checking…";
-    try {
-      const res = await fetch(rewardsEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Something went wrong. Please try again.");
-      out.innerHTML = loyaltyHtml(data);
-    } catch (err) { out.textContent = err.message; }
-  }
-
-  // Signed in: one /rewards call fills both the welcome code and the loyalty points, so the
-  // welcome code shows up on any device now, not just the one it was issued on.
+  // Signed in: the /rewards call fills in the welcome code, so it shows up on any device,
+  // not just the one it was issued on.
   async function loadAccountRewards(root, email) {
     const rewardsCard = root.querySelector("#account-rewards");
-    const loyaltyCard = root.querySelector("#account-loyalty");
     const rewardsOut = rewardsCard?.querySelector(".rewards__body");
-    const loyaltyOut = loyaltyCard?.querySelector(".loyalty__result");
     try {
       const res = await fetch(rewardsEndpoint, {
         method: "POST",
@@ -170,10 +131,8 @@
              <p class="account__fine">Enter it in the discount box at checkout. One use, first order only, until ${shortDate(data.welcome.expires)}.</p>`
           : `<p>No welcome code on this account &mdash; those are for first-time sign-ups only.</p>`;
       }
-      if (loyaltyOut) loyaltyOut.innerHTML = loyaltyHtml(data);
     } catch (err) {
       if (rewardsOut) rewardsOut.textContent = err.message;
-      if (loyaltyOut) loyaltyOut.textContent = err.message;
     }
   }
 
@@ -655,12 +614,12 @@
     // Only used to adjust wording below (already on the list or not) - never to show the actual
     // code. Sign-in stays off entirely until config.js's signIn.enabled is turned on. Deliberately
     // not using the locally-saved welcome code to reveal anything here: once sign-in is on, this
-    // page only ever shows personal info (orders, codes, points) after a real sign-in, never just
+    // page only ever shows personal info (orders, codes) after a real sign-in, never just
     // from this browser's storage - that's what makes "signed in" vs "signed out" meaningful.
     const onList = !!readWelcome();
     const session = authEnabled ? getSession() : null;
     const email = session?.email || null;
-    // Until the store opens there are no orders or points to show, so the Account page is just the sign-up
+    // Until the store opens there are no orders to show, so the Account page is just the sign-up
     if (prelaunch && !authEnabled) {
       const saved = readWelcome();
       document.title = "Early access | FLÒ";
@@ -688,7 +647,7 @@
     }
     root.innerHTML = `
       <p class="label label--mute">Your account</p>
-      <h1 class="display account__title">Orders &amp; <em>rewards</em></h1>
+      <h1 class="display account__title">Orders &amp; <em>codes</em></h1>
       ${authEnabled ? (
         email
           ? `<div class="account__status account__status--in" id="account-signin">
@@ -700,7 +659,7 @@
                  <input type="email" required placeholder="Email address" aria-label="Email address">
                  <button type="submit">Send magic link</button>
                </form>
-               <p class="account__signin-msg account__fine" aria-live="polite">Sign in to see your orders, welcome code and points below, no password.</p>
+               <p class="account__signin-msg account__fine" aria-live="polite">Sign in to see your orders and welcome code below, no password.</p>
              </div>`
       ) : ""}
       <div class="account__grid">
@@ -714,33 +673,18 @@
           ${CFG.ordersUrl ? `<p class="account__fine"><a class="link-u" href="${esc(CFG.ordersUrl)}" target="_blank" rel="noopener">Or look up an order directly through Stripe</a></p>` : ""}
         </div>
         <div class="account__card" id="account-rewards">
-          <p class="label">Rewards</p>
+          <p class="label">Welcome code</p>
           ${email
             ? `<p class="rewards__body">Loading…</p>`
             : authEnabled
             ? `<p>Sign in above to see your welcome code.</p>${!onList && pct ? `<p class="account__fine">Not on the list yet? <a class="link-u" href="index.html#signup">Join for ${pct}% off your first order</a>.</p>` : ""}`
             : pct
             ? `<div class="notify">${notifyMarkup(`Join the list and get ${pct}% off your first order. Your code shows up here right away.`)}</div>`
-            : `<p>Rewards open with Drop 001.</p><a class="btn btn--solid" href="${esc(CFG.tiktok || CFG.instagram || "#")}" target="_blank" rel="noopener">Follow for the drop date</a>`}
+            : `<p>Welcome codes open with Drop 001.</p><a class="btn btn--solid" href="${esc(CFG.tiktok || CFG.instagram || "#")}" target="_blank" rel="noopener">Follow for the drop date</a>`}
         </div>
-        <div class="account__card">
+        <div class="account__card" style="grid-column:1/-1">
           <p class="label">Promo codes</p>
           <p>${pct ? `Join the list for ${pct}% off your first order. ` : ""}Enter a code in the discount box at checkout, one per order.</p>
-        </div>
-        <div class="account__card" id="account-loyalty">
-          <p class="label">My offers</p>
-          ${email
-            ? `<p class="loyalty__result">Loading…</p>`
-            : authEnabled
-            ? `<p>Sign in above to see your points balance.</p>`
-            : rewardsEndpoint
-            ? `<p>1 point per dollar on every order. Hit ${CFG.loyalty?.threshold || 100} points and a ${CFG.loyalty?.percent || 15}% off code lands here automatically.</p>
-               <form class="loyalty__form notify__form">
-                 <input type="email" required placeholder="Email address" aria-label="Email address">
-                 <button type="submit">Check</button>
-               </form>
-               <p class="loyalty__result notify__msg" aria-live="polite"></p>`
-            : `<p>Points open once Drop 001 is on sale: 1 point per dollar, with a reward code every ${CFG.loyalty?.threshold || 100} points.</p>`}
         </div>
       </div>`;
     const box = root.querySelector("#account-rewards .notify");
@@ -748,8 +692,6 @@
     if (email) {
       loadAccountRewards(root, email);
       loadOrders(root.querySelector("#account-orders"));
-    } else if (!authEnabled) {
-      bindLoyalty(root.querySelector("#account-loyalty"));
     }
     bindSignIn(root);
     root.addEventListener("click", e => {

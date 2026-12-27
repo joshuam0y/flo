@@ -6,7 +6,7 @@
  *   POST /subscribe  email sign-up (saved in the SUBSCRIBERS KV namespace and added to the Brevo email list
  *                    for promotions) -> a personal one-time code for WELCOME_PERCENT off a first order,
  *                    created in Stripe
- *   POST /rewards    looks up a shopper's loyalty points and any unredeemed reward code, by email
+ *   POST /rewards    a signed-in shopper's welcome code
  *   POST /chat       answers shopper questions with Gemini, grounded only in FLO_FACTS below
  *   POST /auth/request  emails a one-time sign-in link (our own, via Brevo - no third-party auth vendor)
  *   POST /auth/verify   exchanges that link's token for a session token
@@ -333,8 +333,8 @@ async function webhook(request, env) {
     return new Response("Printify error", { status: 500 }); // Stripe will retry
   }
 
-  // Bookkeeping only. If it fails, don't return an error: Stripe would retry, Printify would answer
-  // "already exists", and the shopper's points below would never be added.
+  // Bookkeeping only. If it fails, don't return an error: Stripe would retry and Printify would
+  // answer "already exists" anyway.
   const stamp = new URLSearchParams({ "metadata[printify_order]": created.id });
   try {
     if (payment) {
@@ -350,11 +350,6 @@ async function webhook(request, env) {
     console.error("Stamping Printify order id on Stripe failed", created.id, err);
   }
 
-  // 1 point per dollar actually paid for goods (amount_total is post-discount, and excludes shipping,
-  // which is billed separately from line_items in Stripe Checkout). A 100%-off order is 0
-  // (or a missing amount_total) and earns nothing, and does not send a reward email.
-  const dollars = Math.floor(items.data.reduce((s, li) => s + (Number(li.amount_total) || 0), 0) / 100);
-  if (cust.email) await awardPoints(env, cust.email, dollars);
 
   // Printify holds new orders until they're sent to production. Leave that to a person while testing.
   if (env.PRINTIFY_AUTO_SEND === "true") {
@@ -641,8 +636,7 @@ friendly, and never invent prices, shipping times, or policies not listed here.
   is a replacement, not a refund.
 - Cancelling: email within 12 hours of ordering to cancel and refund before production starts.
 - Welcome code: join the email list for 15% off a first order, good for 60 days. Enter the personal WELCOME code in the discount box at checkout.
-- Loyalty: 1 point per dollar spent on clothing (shipping doesn't count). At 100 points, a 10%
-  off code is created automatically - check it on the account page.
+- There is no points or rewards program right now.
 - Codes can't be combined - one per order, whichever the customer prefers.
 - Free shipping on orders over $75.
 - Sign-in on the account page is a one-time email link, no password needed.
@@ -735,69 +729,27 @@ async function chat(request, env, cors) {
   return json({ reply }, 200, cors);
 }
 
-/* ---------- Loyalty points ---------- */
-
-// Adds points for an order and, on crossing a LOYALTY_THRESHOLD multiple, mints a fresh reward code.
-// Never throws: a points hiccup should never fail an order that already succeeded in Stripe and Printify.
-async function awardPoints(env, email, dollars) {
-  if (!env.SUBSCRIBERS || !dollars) return;
-  try {
-    const key = email.trim().toLowerCase();
-    const raw = await env.SUBSCRIBERS.get(key);
-    let saved = null;
-    try { saved = raw ? JSON.parse(raw) : null; } catch { saved = null; }
-    saved = saved || {};
-
-    const threshold = Number(env.LOYALTY_THRESHOLD || 100);
-    const percent = Number(env.LOYALTY_PERCENT || 15);
-    const points = (saved.points || 0) + dollars;
-    const earned = saved.rewardsEarned || 0;
-    const nowEarned = Math.floor(points / threshold);
-
-    let reward = saved.reward || null;
-    if (nowEarned > earned) {
-      const now = Math.floor(Date.now() / 1000);
-      const expires = now + Number(env.LOYALTY_DAYS || 30) * 86400;
-      const code = `LOYALTY-${randomCode(6)}`;
-      await stripe(env, "/promotion_codes", { method: "POST", body: new URLSearchParams({
-        coupon: await getOrCreateCoupon(env, `flo-loyalty-${percent}`, percent), code, max_redemptions: "1",
-        expires_at: String(expires), "metadata[email]": key
-      }) });
-      reward = { code, percent, expires };
-      await sendCodeEmail(env, key, reward, "loyalty");
-    }
-    await env.SUBSCRIBERS.put(key, JSON.stringify({ ...saved, points, rewardsEarned: nowEarned, reward }));
-  } catch (err) {
-    console.error("Loyalty points", err);
-  }
-}
-
-// Looks up a shopper's points and any unredeemed reward code by email (no password: same lightweight
-// model as the welcome code). Doesn't reveal whether an email has ever ordered beyond its own points.
+// A signed-in shopper's welcome code, so it shows on any device, not just the one they joined from
+// (that copy only lives in that browser's localStorage). Nothing is returned without a real sign-in:
+// anyone can type any email here.
 async function rewards(request, env, cors) {
   const { email, sessionToken } = await request.json().catch(() => ({}));
   if (typeof email !== "string" || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     return json({ error: "Please enter a valid email address." }, 400, cors);
   }
-  if (!env.SUBSCRIBERS) return json({ error: "Rewards aren't set up yet." }, 503, cors);
-  // Points are fine to look up by email, but discount codes only go to the signed-in owner of that email
-  // (anyone can type any email here, so without this a stranger could read someone else's codes)
+  if (!env.SUBSCRIBERS) return json({ error: "Codes aren't set up yet." }, 503, cors);
+  const key = email.trim().toLowerCase();
   const verified = sessionToken ? await sessionEmail(env, sessionToken) : null;
-  const signedIn = !!verified && verified === email.trim().toLowerCase();
-  const threshold = Number(env.LOYALTY_THRESHOLD || 100);
+  if (!verified || verified !== key) return json({ welcome: null, signedIn: false }, 200, cors);
   const now = Math.floor(Date.now() / 1000);
-  const raw = await env.SUBSCRIBERS.get(email.trim().toLowerCase());
+  const raw = await env.SUBSCRIBERS.get(key);
   let saved = null;
   try { saved = raw ? JSON.parse(raw) : null; } catch { saved = null; }
-  const points = saved?.points || 0;
-  const reward = saved?.reward && saved.reward.expires > now ? saved.reward : null;
-  // The original welcome code, so a signed-in shopper sees it on any device, not just the one
-  // they joined from (that copy only lives in that browser's localStorage).
   // A signed-in visit also moves an older code onto the current WELCOME_PERCENT. Stripe will not
   // change a coupon's percent, so the old code is deactivated and a new one is issued.
-  if (signedIn && saved?.code) saved = await refreshWelcomePercent(env, email.trim().toLowerCase(), saved);
+  if (saved?.code) saved = await refreshWelcomePercent(env, key, saved);
   const welcome = saved?.code && saved.expires > now ? { code: saved.code, percent: saved.percent, expires: saved.expires } : null;
-  return json({ points, threshold, toNextReward: threshold - (points % threshold), reward: signedIn ? reward : null, welcome: signedIn ? welcome : null, signedIn }, 200, cors);
+  return json({ welcome, signedIn: true }, 200, cors);
 }
 
 // Add a sign-up to the Brevo list you send promotions from, with their welcome code as contact attributes
@@ -821,18 +773,17 @@ async function addToEmailList(env, email, w) {
 
 // Emails the new sign-up their welcome code, so they have it outside this browser. Only runs when a code is first
 // made (signing up again shows the saved code and sends nothing). Never blocks or fails a sign-up.
-async function sendWelcomeEmail(env, email, w) { return sendCodeEmail(env, email, w, "welcome"); }
+async function sendWelcomeEmail(env, email, w) { return sendCodeEmail(env, email, w); }
 
 // When the store opens: Dec 11, 2026, 8:00 AM Eastern (13:00 UTC).
 const STORE_OPENS_AT = Date.UTC(2026, 11, 11, 13, 0);
 
-async function sendCodeEmail(env, email, w, kind) {
+async function sendCodeEmail(env, email, w) {
   if (!env.BREVO_API_KEY) return false;
-  const loyalty = kind === "loyalty";
-  const heading = loyalty ? `A thank you: ${w.percent}% off your next order` : `${w.percent}% off your first order`;
-  const subject = loyalty ? `Your FLÒ reward: ${w.percent}% off` : `Your FLÒ code: ${w.percent}% off`;
-  const rule = loyalty ? "One use, good until" : "One use, first order only, good until";
-  const after = loyalty ? "Thank you for shopping with us." : (Date.now() < STORE_OPENS_AT ? "We will email you when the drop opens." : "The store is open. Happy shopping.");
+  const heading = `${w.percent}% off your first order`;
+  const subject = `Your FLÒ code: ${w.percent}% off`;
+  const rule = "One use, first order only, good until";
+  const after = Date.now() < STORE_OPENS_AT ? "We will email you when the drop opens." : "The store is open. Happy shopping.";
   const until = new Date(w.expires * 1000).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
   const shop = env.SITE_URL || "https://floshops.com";
   const html = `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Your FLÒ code</title></head>

@@ -5,7 +5,7 @@ window.FLO_CONFIG = {
   // "live":      Add to bag and checkout are on (connect the checkout worker first, see README).
   mode: "live", // opened Dec 11, 2026
 
-  // The checkout worker's base URL. Powers sign-ups, loyalty and the contact form right away,
+  // The checkout worker's base URL. Powers sign-ups and the contact form right away,
   // even in prelaunch - only the "live" mode above (and checkoutUrl below) gates actual buying.
   workerUrl: "https://flo-checkout.joshuamoy.workers.dev",
 
@@ -23,9 +23,6 @@ window.FLO_CONFIG = {
   // Stripe; keep it the same as WELCOME_PERCENT in worker/wrangler.toml). The offer only shows once sign-ups work.
   welcome: { percent: 15 },
 
-  // 1 point per dollar spent on goods. Keep these the same as LOYALTY_THRESHOLD/LOYALTY_PERCENT in
-  // worker/wrangler.toml; they're just for the account page's wording, the worker decides the real numbers.
-  loyalty: { threshold: 100, percent: 10 },
 
   // The sign-up pop-up. "always": the full-screen takeover, every page load, every visitor - even
   // someone already on the list. "corner": a small card that hovers bottom-right, not blocking the
